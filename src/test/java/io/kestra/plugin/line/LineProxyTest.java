@@ -96,7 +96,8 @@ class LineProxyTest {
         );
 
         var message = String.valueOf(e.getMessage()) + String.valueOf(e.getCause());
-        assertThat(message, containsString("407"));
+        assertThat(message, containsString("Proxy authentication failed (HTTP 407)"));
+        assertThat(message, not(containsString("canceled due to")));
         assertThat(message, not(containsString("wrong-p4ss")));
         assertThat(seenAuthorizations, hasSize(2));
     }

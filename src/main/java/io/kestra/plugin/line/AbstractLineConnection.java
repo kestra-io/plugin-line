@@ -1,5 +1,6 @@
 package io.kestra.plugin.line;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
@@ -121,6 +122,12 @@ public abstract class AbstractLineConnection extends Task implements RunnableTas
         runContext.logger().debug("Sending LINE requests through {} proxy {}:{}", rType, rAddress.get(), rPort);
     }
 
+    /** OkHttp's async path rethrows unchecked exceptions on its dispatcher thread; only an IOException reaches the caller's future. */
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> RuntimeException sneakyThrow(Throwable t) throws E {
+        throw (E) t;
+    }
+
     /** Gives up on the second 407: re-sending the same credentials would only loop until OkHttp's follow-up cap. */
     static HttpAuthenticator proxyAuthenticator(String username, String password, String proxyLabel) {
         return response ->
@@ -130,8 +137,10 @@ public abstract class AbstractLineConnection extends Task implements RunnableTas
                 .anyMatch(name -> "Proxy-Authorization".equalsIgnoreCase(name));
 
             if (alreadyAuthenticated) {
-                throw new IllegalStateException(
-                    "Proxy authentication failed (HTTP 407) on proxy " + proxyLabel + ": check options.proxy.username and options.proxy.password"
+                throw sneakyThrow(
+                    new IOException(
+                        "Proxy authentication failed (HTTP 407) on proxy " + proxyLabel + ": check options.proxy.username and options.proxy.password"
+                    )
                 );
             }
 
@@ -202,7 +211,7 @@ public abstract class AbstractLineConnection extends Task implements RunnableTas
         @Schema(
             title = "Proxy",
             description = """
-                Route requests to the LINE API through a proxy. Set `type: HTTP` (or `SOCKS`), `address` and `port`; `type` defaults to `DIRECT`, which means no proxy.
+                Route requests to the LINE API through a proxy. Set `type: HTTP` (or `SOCKS`), `address` and `port`; `type` defaults to `DIRECT` and must be set to `HTTP` or `SOCKS` whenever `address` is set.
                 Add `username` and `password` for Basic proxy authentication (HTTP proxies only).
                 An explicit proxy takes precedence over the JVM proxy settings. Leave it unset to keep the default behaviour.
                 """
