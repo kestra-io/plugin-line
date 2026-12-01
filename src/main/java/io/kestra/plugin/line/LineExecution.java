@@ -4,6 +4,7 @@ import java.util.Map;
 
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Plugin;
+import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.VoidOutput;
 import io.kestra.core.plugins.notifications.ExecutionInterface;
@@ -13,7 +14,6 @@ import io.kestra.core.runners.RunContext;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
-import io.kestra.core.models.annotations.PluginProperty;
 
 @SuperBuilder
 @ToString
@@ -82,6 +82,27 @@ import io.kestra.core.models.annotations.PluginProperty;
                       - type: io.kestra.plugin.core.condition.ExecutionStatus
                         in:
                           - SUCCESS
+                """
+        ),
+        @Example(
+            title = "Send a LINE notification through an authenticated HTTP proxy.",
+            full = true,
+            code = """
+                id: line_notification_via_proxy
+                namespace: company.team
+
+                tasks:
+                  - id: send_line_notification
+                    type: io.kestra.plugin.line.LineExecution
+                    channelAccessToken: "{{ secret('LINE_CHANNEL_ACCESS_TOKEN') }}"
+                    customMessage: "Data pipeline execution completed"
+                    options:
+                      proxy:
+                        type: HTTP
+                        address: proxy.example.com
+                        port: 3128
+                        username: "{{ secret('PROXY_USERNAME') }}"
+                        password: "{{ secret('PROXY_PASSWORD') }}"
                 """
         )
     },
