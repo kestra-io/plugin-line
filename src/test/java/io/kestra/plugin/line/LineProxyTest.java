@@ -19,6 +19,7 @@ import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContextFactory;
+import io.kestra.core.utils.IdUtils;
 
 import jakarta.inject.Inject;
 import lombok.EqualsAndHashCode;
@@ -131,6 +132,60 @@ class LineProxyTest {
         assertThat(e.getMessage(), containsString("only supported for HTTP"));
     }
 
+    @Test
+    void renderedProxyFields_stillAuthenticate() throws Exception {
+        var config = ProxyConfiguration.builder()
+            .type(Property.ofExpression("{{ proxyType }}"))
+            .address(Property.ofExpression("{{ proxyHost }}"))
+            .port(Property.ofExpression("{{ proxyPort }}"))
+            .username(Property.ofExpression("{{ proxyUser }}"))
+            .password(Property.ofExpression("{{ proxyPass }}"))
+            .build();
+
+        broadcast(
+            config,
+            "http://127.0.0.1:1",
+            Map.of(
+                "proxyType", "HTTP",
+                "proxyHost", "127.0.0.1",
+                "proxyPort", proxy.getAddress().getPort(),
+                "proxyUser", USERNAME,
+                "proxyPass", PASSWORD
+            )
+        );
+
+        assertThat(seenAuthorizations, hasSize(2));
+    }
+
+    @Test
+    void blankAddress_leavesProxyOff() throws Exception {
+        var target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        target.createContext("/", exchange ->
+        {
+            exchange.getRequestBody().readAllBytes();
+            var body = "{}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        target.start();
+
+        try {
+            var config = ProxyConfiguration.builder()
+                .type(Property.ofValue(Proxy.Type.HTTP))
+                .address(Property.ofExpression("{{ blank }}"))
+                .port(Property.ofValue(proxy.getAddress().getPort()))
+                .build();
+
+            broadcast(config, "http://127.0.0.1:" + target.getAddress().getPort(), Map.of("blank", ""));
+
+            assertThat(seenAuthorizations, hasSize(0));
+        } finally {
+            target.stop(0);
+        }
+    }
+
     private ProxyConfiguration proxyConfig(Proxy.Type type, String username, String password) {
         var builder = ProxyConfiguration.builder()
             .type(Property.ofValue(type))
@@ -148,16 +203,20 @@ class LineProxyTest {
     }
 
     private void broadcast(ProxyConfiguration proxyConfiguration) throws Exception {
+        broadcast(proxyConfiguration, "http://127.0.0.1:1", Map.of());
+    }
+
+    private void broadcast(ProxyConfiguration proxyConfiguration, String url, Map<String, Object> variables) throws Exception {
         var task = ProxiedBroadcast.builder()
-            .id("proxied-broadcast")
+            .id(IdUtils.create())
             .type(ProxiedBroadcast.class.getName())
-            .url(Property.ofValue("http://127.0.0.1:1"))
+            .url(Property.ofValue(url))
             .channelAccessToken(Property.ofValue("token"))
             .textBody(Property.ofValue("hello"))
             .options(AbstractLineConnection.RequestOptions.builder().proxy(proxyConfiguration).build())
             .build();
 
-        task.run(runContextFactory.of(Map.of()));
+        task.run(runContextFactory.of(variables));
     }
 
     @SuperBuilder

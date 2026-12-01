@@ -129,7 +129,7 @@ public abstract class AbstractLineConnection extends Task implements RunnableTas
     }
 
     /** Gives up on the second 407: re-sending the same credentials would only loop until OkHttp's follow-up cap. */
-    static HttpAuthenticator proxyAuthenticator(String username, String password, String proxyLabel) {
+    private static HttpAuthenticator proxyAuthenticator(String username, String password, String proxyLabel) {
         return response ->
         {
             var request = response.request();
