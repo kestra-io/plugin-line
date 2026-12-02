@@ -1,5 +1,8 @@
 package io.kestra.plugin.line;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -7,10 +10,13 @@ import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 
+import com.linecorp.bot.client.base.ApiClientBuilder;
+import com.linecorp.bot.client.base.http.HttpAuthenticator;
 import com.linecorp.bot.client.base.http.HttpInterceptor;
 import com.linecorp.bot.messaging.client.MessagingApiClient;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
@@ -21,6 +27,7 @@ import io.kestra.core.runners.RunContext;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
+import okhttp3.Credentials;
 
 @SuperBuilder
 @ToString
@@ -30,7 +37,8 @@ import lombok.experimental.SuperBuilder;
 public abstract class AbstractLineConnection extends Task implements RunnableTask<VoidOutput> {
     @Schema(
         title = "Options",
-        description = "The options to set to customize the HTTP client"
+        description = """
+            The options to set to customize the HTTP client, including timeouts, headers and an optional proxy"""
     )
     @PluginProperty(dynamic = true, group = "advanced")
     protected RequestOptions options;
@@ -70,7 +78,81 @@ public abstract class AbstractLineConnection extends Task implements RunnableTas
             }
         }
 
+        applyProxy(runContext, builder);
+
         return builder.build();
+    }
+
+    private void applyProxy(RunContext runContext, ApiClientBuilder<?> builder) throws IllegalVariableEvaluationException {
+        var proxy = this.options.getProxy();
+        if (proxy == null) {
+            return;
+        }
+
+        var rAddress = runContext.render(proxy.getAddress()).as(String.class).filter(a -> !a.isBlank());
+        if (rAddress.isEmpty()) {
+            return;
+        }
+
+        var rType = runContext.render(proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
+        if (rType == Proxy.Type.DIRECT) {
+            throw new IllegalArgumentException("`options.proxy.address` is set but `options.proxy.type` is DIRECT: set `options.proxy.type` to HTTP or SOCKS.");
+        }
+
+        var rPort = runContext.render(proxy.getPort()).as(Integer.class)
+            .orElseThrow(() -> new IllegalArgumentException("`options.proxy.port` is required when `options.proxy.address` is set."));
+
+        if (rPort < 1 || rPort > 65535) {
+            throw new IllegalArgumentException("`options.proxy.port` must be between 1 and 65535, got " + rPort + ".");
+        }
+
+        var rUsername = runContext.render(proxy.getUsername()).as(String.class).filter(u -> !u.isEmpty());
+        var rPassword = runContext.render(proxy.getPassword()).as(String.class).filter(p -> !p.isEmpty());
+
+        if (rUsername.isPresent() != rPassword.isPresent()) {
+            throw new IllegalArgumentException("`options.proxy.username` and `options.proxy.password` must be set together.");
+        }
+        if (rUsername.isPresent() && rType == Proxy.Type.SOCKS) {
+            throw new IllegalArgumentException(
+                "Proxy authentication is only supported for HTTP proxies: remove `options.proxy.username` and `options.proxy.password`, or set `options.proxy.type` to HTTP."
+            );
+        }
+
+        builder.proxy(new Proxy(rType, InetSocketAddress.createUnresolved(rAddress.get(), rPort)));
+
+        if (rUsername.isPresent()) {
+            builder.proxyAuthenticator(proxyAuthenticator(rUsername.get(), rPassword.get(), rAddress.get() + ":" + rPort));
+        }
+
+        runContext.logger().debug("Sending LINE requests through {} proxy {}:{}", rType, rAddress.get(), rPort);
+    }
+
+    /** OkHttp's async path rethrows unchecked exceptions on its dispatcher thread; only an IOException reaches the caller's future. */
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> RuntimeException sneakyThrow(Throwable t) throws E {
+        throw (E) t;
+    }
+
+    /** Gives up on the second 407: re-sending the same credentials would only loop until OkHttp's follow-up cap. */
+    private static HttpAuthenticator proxyAuthenticator(String username, String password, String proxyLabel) {
+        return response ->
+        {
+            var request = response.request();
+            var alreadyAuthenticated = request.headers().keySet().stream()
+                .anyMatch(name -> "Proxy-Authorization".equalsIgnoreCase(name));
+
+            if (alreadyAuthenticated) {
+                throw sneakyThrow(
+                    new IOException(
+                        "Proxy authentication failed (HTTP 407) on proxy " + proxyLabel + ": check options.proxy.username and options.proxy.password"
+                    )
+                );
+            }
+
+            return request.newBuilder()
+                .addHeader("Proxy-Authorization", Credentials.basic(username, password, StandardCharsets.UTF_8))
+                .build();
+        };
     }
 
     private static HttpInterceptor headerInterceptor(Map<String, String> headers) {
@@ -130,6 +212,17 @@ public abstract class AbstractLineConnection extends Task implements RunnableTas
         @Builder.Default
         @PluginProperty(group = "advanced")
         private final Property<Charset> defaultCharset = Property.ofValue(StandardCharsets.UTF_8);
+
+        @Schema(
+            title = "Proxy",
+            description = """
+                Route requests to the LINE API through a proxy. Set `type: HTTP` (or `SOCKS`), `address` and `port`; `type` defaults to `DIRECT` and must be set to `HTTP` or `SOCKS` whenever `address` is set.
+                Add `username` and `password` for Basic proxy authentication (HTTP proxies only).
+                An explicit proxy takes precedence over the JVM proxy settings. Leave it unset to keep the default behaviour.
+                """
+        )
+        @PluginProperty(group = "connection")
+        private final ProxyConfiguration proxy;
 
         @Schema(
             title = "HTTP headers",
