@@ -37,7 +37,8 @@ import okhttp3.Credentials;
 public abstract class AbstractLineConnection extends Task implements RunnableTask<VoidOutput> {
     @Schema(
         title = "Options",
-        description = "The options to set to customize the HTTP client, including timeouts, headers and an optional proxy"
+        description = """
+            The options to set to customize the HTTP client, including timeouts, headers and an optional proxy"""
     )
     @PluginProperty(dynamic = true, group = "advanced")
     protected RequestOptions options;
@@ -100,6 +101,10 @@ public abstract class AbstractLineConnection extends Task implements RunnableTas
 
         var rPort = runContext.render(proxy.getPort()).as(Integer.class)
             .orElseThrow(() -> new IllegalArgumentException("`options.proxy.port` is required when `options.proxy.address` is set."));
+
+        if (rPort < 1 || rPort > 65535) {
+            throw new IllegalArgumentException("`options.proxy.port` must be between 1 and 65535, got " + rPort + ".");
+        }
 
         var rUsername = runContext.render(proxy.getUsername()).as(String.class).filter(u -> !u.isEmpty());
         var rPassword = runContext.render(proxy.getPassword()).as(String.class).filter(p -> !p.isEmpty());

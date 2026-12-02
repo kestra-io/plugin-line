@@ -45,6 +45,7 @@ class LineProxyTest {
     private RunContextFactory runContextFactory;
 
     private HttpServer proxy;
+    private volatile boolean acceptAnonymous;
     private final List<String> seenAuthorizations = new CopyOnWriteArrayList<>();
     private final List<String> seenPaths = new CopyOnWriteArrayList<>();
 
@@ -59,7 +60,7 @@ class LineProxyTest {
             exchange.getRequestBody().readAllBytes();
 
             var expected = "Basic " + Base64.getEncoder().encodeToString((USERNAME + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
-            if (expected.equals(authorization)) {
+            if (expected.equals(authorization) || (acceptAnonymous && authorization == null)) {
                 var body = "{}".getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.getResponseHeaders().add("x-line-request-id", "req-1");
@@ -87,6 +88,29 @@ class LineProxyTest {
         assertThat(seenAuthorizations.getFirst(), is("null"));
         assertThat(seenAuthorizations.get(1), containsString("Basic "));
         assertThat(seenPaths, contains("/v2/bot/message/broadcast", "/v2/bot/message/broadcast"));
+    }
+
+    @Test
+    void proxyWithoutCredentials_sendsNoProxyAuthorization() throws Exception {
+        acceptAnonymous = true;
+
+        broadcast(proxyConfig(Proxy.Type.HTTP, null, null));
+
+        assertThat(seenAuthorizations, contains("null"));
+        assertThat(seenPaths, hasSize(1));
+    }
+
+    @Test
+    void portOutOfRange_isRejected() {
+        var config = ProxyConfiguration.builder()
+            .type(Property.ofValue(Proxy.Type.HTTP))
+            .address(Property.ofValue("127.0.0.1"))
+            .port(Property.ofValue(70000))
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> broadcast(config));
+        assertThat(e.getMessage(), containsString("options.proxy.port"));
+        assertThat(e.getMessage(), containsString("1 and 65535"));
     }
 
     @Test
